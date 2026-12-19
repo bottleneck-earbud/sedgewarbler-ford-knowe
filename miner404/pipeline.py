@@ -121,7 +121,7 @@ ASTRA62 = "gpt-6.2-astra"
 LATE = "gpt-6.3-astra"
 LATE_FIRST = 6
 LATE_THINKING = 5500
-LATE_NEED = 17000
+LATE_NEED = 11500
 LA_CAP = 8000
 P12_EFFORT = "high"
 P12_STEP = -1
@@ -1255,6 +1255,8 @@ class Pipeline:
                     self.oc_prev.pop(call.oc_kind, None)
             elif hasattr(call, "oc_kind") and call.model == SOL and call.effort != "max":
                 self.oc_prev[call.oc_kind] = int(getattr(usage, "output_tokens", 0) or 0)
+            if result.status != "completed" and call.model == LATE and call.request_id in self.capped and patch.finished_lines(result.output_text):
+                return result
             return result if result.status == "completed" else None
         except APIConnectionError as error:
             raise
@@ -1328,11 +1330,11 @@ class Pipeline:
                 "the right at the same size, so compare them part by part." if paired else "")},
             *views,
             {"type": "input_image", "image_url": data_url(parent.sides), "detail": "high"},
-            {"type": "input_text", "text": prompts.rewrite_template("patch" if patch_edit else "full", self.plan.keep_dark).format(
-                source=parent.raw, focus=prompts.REWRITE_FOCUS[self.mtg_focus(focus)] + extra)},
+            {"type": "input_text", "text": prompts.rewrite_template("lines" if patch_edit and model == LATE else "patch" if patch_edit else "full", self.plan.keep_dark).format(
+                source=patch.numbered(parent.raw) if patch_edit and model == LATE else parent.raw, focus=prompts.REWRITE_FOCUS[self.mtg_focus(focus)] + extra)},
         ])
         if patch_edit:
-            call.instructions = prompts.patch_instructions(self.instructions)
+            call.instructions = (prompts.lines_instructions if model == LATE else prompts.patch_instructions)(self.instructions)
         call.oc_kind = "patch" if patch_edit else "whole"
         if LOW_BUDGET and model == SOL and effort != "max":
             call.max_output_tokens = self.oc_cap(call.oc_kind, call.max_output_tokens)
@@ -1373,7 +1375,7 @@ class Pipeline:
         waiting = []
         for index, reply in enumerate(self.run_stage(pool, calls)):
             if reply is not None and bases is not None and index in bases:
-                applied = patch.apply(bases[index], reply.output_text, extract_source)
+                applied = (patch.apply_lines if calls[index].model == LATE else patch.apply)(bases[index], reply.output_text, extract_source)
                 raw = applied.code if applied.code is not None and _EXPORT.search(applied.code) else None
                 if raw is not None:
                     self.patch_ratios.append(1.0 if applied.full else _visible_tokens(reply) / max(1.0, len(bases[index]) / MODULE_CHARS_PER_TOKEN))
